@@ -17,6 +17,7 @@ pub mod sbpl;
 pub mod kilonova;
 mod kilonova_tables;
 pub mod flare;
+pub mod microlensing;
 pub mod features;
 
 pub use batch::{FastFitResult, fit_batch_fast, fit_batch_parametric};
@@ -33,6 +34,7 @@ pub use kilonova::{fit_kilonova, fit_kilonova_batch, kilonova_band_supported, ki
 pub use flare::{davenport_area, davenport_template, fit_flares, fit_flares_batch, flare_flux, flare_model, FlareComponent, FlareFitOptions, FlareFitResult};
 #[cfg(any(feature = "cuda", feature = "metal"))]
 pub use flare::fit_flares_batch_gpu;
+pub use microlensing::{fit_pspl, fit_pspl_batch, parallax_offsets, pspl_amplification, pspl_magnification, PsplBand, PsplBandFit, PsplFitOptions, PsplFitResult, PsplParams};
 pub use gp::fit_gp_predict;
 pub use gp2d::{fit_gp_2d, fit_gp_2d_with_thermal, get_band_wavelength, DenseGP2D, Gp2dResult, Gp2dThermalResult};
 #[cfg(any(feature = "cuda", feature = "metal"))]

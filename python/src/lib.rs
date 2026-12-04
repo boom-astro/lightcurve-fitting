@@ -21,6 +21,8 @@ use ::lightcurve_fitting::{
     extract_features_batch as rs_extract_features_batch,
     fit_flares as rs_fit_flares, fit_flares_batch as rs_fit_flares_batch,
     flare_model as rs_flare_model, FlareComponent, FlareFitOptions,
+    fit_pspl as rs_fit_pspl, parallax_offsets as rs_parallax_offsets,
+    pspl_magnification as rs_pspl_magnification, PsplBand, PsplFitOptions, PsplParams,
     BandData, FastFitResult, SviModelName, UncertaintyMethod,
 };
 
@@ -605,6 +607,84 @@ fn fit_gp_2d(py: Python<'_>, bands: &PyBandDataMap, n_time_steps: usize) -> PyRe
 }
 
 // ---------------------------------------------------------------------------
+// Microlensing (point source, point lens)
+// ---------------------------------------------------------------------------
+
+/// Fit a point-source point-lens model in the BAGLE ``PSPL_Phot_Par_Param1``
+/// convention (barycentric t0 and piE).
+///
+/// Args:
+///     bands: Sequence of ``(times_mjd, flux, flux_err, parallax)`` tuples, one per
+///         data set. ``parallax`` is None or an (N, 2) sequence of P(t) =
+///         (East, North) in AU, as BAGLE's ``parallax_in_direction`` returns.
+///     fit_parallax: Fit piE when every band has parallax offsets.
+///     parallax_min_delta_chi2: Improvement over a flat light curve the
+///         no-parallax fit must reach before piE is fit.
+///
+/// Returns a dict with ``t0``, ``u0_amp``, ``tE``, ``piE_E``, ``piE_N`` and their
+/// ``*_err``, per-band ``source_flux``/``blend_flux``, ``chi2``,
+/// ``chi2_no_parallax``, ``chi2_flat`` and ``max_outlier_run``; or None.
+#[pyfunction]
+#[pyo3(signature = (bands, fit_parallax=true, parallax_min_delta_chi2=25.0, te_min=0.05, te_max=3000.0, u0_max=3.0, pie_max=10.0, min_band_points=3))]
+#[allow(clippy::too_many_arguments)]
+fn fit_pspl(
+    py: Python<'_>,
+    bands: Vec<(Vec<f64>, Vec<f64>, Vec<f64>, Option<Vec<[f64; 2]>>)>,
+    fit_parallax: bool,
+    parallax_min_delta_chi2: f64,
+    te_min: f64,
+    te_max: f64,
+    u0_max: f64,
+    pie_max: f64,
+    min_band_points: usize,
+) -> PyResult<PyObject> {
+    let opts = PsplFitOptions {
+        fit_parallax,
+        parallax_min_delta_chi2,
+        te_min,
+        te_max,
+        u0_max,
+        pie_max,
+        min_band_points,
+    };
+    let bands: Vec<PsplBand> = bands
+        .into_iter()
+        .map(|(times, flux, flux_err, parallax)| PsplBand { times, flux, flux_err, parallax })
+        .collect();
+    let result = py.allow_threads(|| rs_fit_pspl(&bands, &opts));
+    Ok(pythonize(py, &result)?.unbind())
+}
+
+/// PSPL magnification at ``times`` (MJD); pass ``parallax`` (N, 2) to include piE.
+#[pyfunction]
+#[pyo3(signature = (times, t0, u0_amp, tE, piE_E=0.0, piE_N=0.0, parallax=None))]
+#[allow(non_snake_case)]
+fn pspl_magnification(
+    times: Vec<f64>,
+    t0: f64,
+    u0_amp: f64,
+    tE: f64,
+    piE_E: f64,
+    piE_N: f64,
+    parallax: Option<Vec<[f64; 2]>>,
+) -> PyResult<Vec<f64>> {
+    if parallax.as_ref().is_some_and(|p| p.len() != times.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "parallax must have one row per time",
+        ));
+    }
+    let params = PsplParams { t0, u0_amp, te: tE, pie_e: piE_E, pie_n: piE_N };
+    Ok(rs_pspl_magnification(&times, &params, parallax.as_deref()))
+}
+
+/// P(t) = (East, North) in AU for a target at (ra, dec) degrees, from the
+/// observer's barycentric ICRS position in AU at each time.
+#[pyfunction]
+fn parallax_offsets(ra: f64, dec: f64, observer_xyz: Vec<[f64; 3]>) -> Vec<[f64; 2]> {
+    rs_parallax_offsets(ra, dec, &observer_xyz)
+}
+
+// ---------------------------------------------------------------------------
 // Stellar flares
 // ---------------------------------------------------------------------------
 
@@ -796,5 +876,8 @@ fn lightcurve_fitting(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fit_flares, m)?)?;
     m.add_function(wrap_pyfunction!(fit_flares_batch, m)?)?;
     m.add_function(wrap_pyfunction!(flare_model, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_pspl, m)?)?;
+    m.add_function(wrap_pyfunction!(pspl_magnification, m)?)?;
+    m.add_function(wrap_pyfunction!(parallax_offsets, m)?)?;
     Ok(())
 }

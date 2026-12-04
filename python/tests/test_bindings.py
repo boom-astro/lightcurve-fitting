@@ -339,3 +339,41 @@ def test_fit_flares_batch():
 
 def test_fit_flares_too_few_points():
     assert lcf.fit_flares([0.0, 1.0], [0.0, 0.0], [1.0, 1.0]) is None
+
+
+# ---------------------------------------------------------------------------
+# Microlensing (PSPL)
+# ---------------------------------------------------------------------------
+
+
+def make_pspl_band(seed=0, t0=60500.0, u0=0.2, tE=25.0, fs=1000.0, fb=200.0, err=20.0):
+    import random
+    rng = random.Random(seed)
+    t = [60400.0 + i for i in range(200)]
+    a = lcf.pspl_magnification(t, t0, u0, tE)
+    flux = [fs * ai + fb + rng.gauss(0.0, err) for ai in a]
+    return t, flux, [err] * len(t), None
+
+
+def test_pspl_magnification_closed_form():
+    a = lcf.pspl_magnification([60000.0], 60000.0, 1.0, 10.0)
+    assert abs(a[0] - 3.0 / math.sqrt(5.0)) < 1e-12
+
+
+def test_parallax_offsets_axes():
+    p = lcf.parallax_offsets(0.0, 0.0, [[0.0, 1.0, 0.0]])
+    assert abs(p[0][0] + 1.0) < 1e-12 and abs(p[0][1]) < 1e-12
+
+
+def test_fit_pspl():
+    res = lcf.fit_pspl([make_pspl_band()], fit_parallax=False)
+    assert not res["parallax"]
+    assert abs(res["tE"] - 25.0) < 4 * res["tE_err"]
+    assert abs(res["u0_amp"] - 0.2) < 4 * res["u0_amp_err"]
+    band = res["bands"][0]
+    assert abs(band["source_flux"] - 1000.0) < 4 * band["source_flux_err"]
+    assert res["chi2_flat"] - res["chi2"] > 1000
+
+
+def test_fit_pspl_too_few_points():
+    assert lcf.fit_pspl([([0.0, 1.0], [1.0, 1.0], [0.1, 0.1], None)]) is None
