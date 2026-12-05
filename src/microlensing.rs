@@ -814,7 +814,7 @@ pub fn fit_pspl(bands: &[PsplBand], opts: &PsplFitOptions) -> Option<PsplFitResu
         opts.fit_parallax && all_parallax && chi2_flat - chi2_geo >= opts.parallax_min_delta_chi2;
     let theta = if try_parallax {
         let (par, chi2_par) = fit_parallax(&problem, &coarse, &geo);
-        if chi2_par.is_finite() {
+        if chi2_par < chi2_geo {
             par
         } else {
             geo.clone()

@@ -52,7 +52,8 @@ three nonlinear parameters ($t_0, u_0, t_E$) without parallax, and five with.
    five-parameter fit from 16 seeds: $|\pi_E| \in \{0.05, 0.5\}$, four
    directions, both signs of $u_0$. Each seed is the no-parallax solution moved
    into the barycentric frame for that $\vec\pi_E$, so $u(t)$ matches near the
-   peak. The best two are polished on all points.
+   peak. The best two are polished on all points, and the result is kept only
+   if it lowers χ².
 4. Errors come from the Fisher matrix over all parameters, scaled by the
    reduced χ² when it exceeds 1.
 
