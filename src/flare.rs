@@ -421,7 +421,7 @@ fn cholesky_solve(a: &mut [f64], b: &mut [f64], n: usize) -> bool {
 }
 
 /// Inverse of a small SPD matrix via Cholesky, column by column.
-fn spd_inverse(a: &[f64], n: usize) -> Option<Vec<f64>> {
+pub(crate) fn spd_inverse(a: &[f64], n: usize) -> Option<Vec<f64>> {
     let mut inv = vec![0.0; n * n];
     for c in 0..n {
         let mut m = a.to_vec();

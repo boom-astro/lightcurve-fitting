@@ -2,7 +2,7 @@
 
 Lightcurve fitting library for astronomical transients, written in Rust.
 
-Provides three complementary fitters that operate on multi-band photometry (ZTF g/r/i), plus a single-band stellar flare fitter:
+Provides three complementary fitters that operate on multi-band photometry (ZTF g/r/i), plus a single-band stellar flare fitter and a microlensing fitter:
 
 | Fitter | Input | Method | Key outputs |
 |--------|-------|--------|-------------|
@@ -11,6 +11,7 @@ Provides three complementary fitters that operate on multi-band photometry (ZTF 
 | **Thermal** | magnitudes | Blackbody color fitting via PSO | log temperature at peak, cooling rate |
 | **Kilonova** | magnitudes | Joint multi-band, bandpass-integrated blackbody with a grid-trained prior, Levenberg–Marquardt | luminosity and temperature evolution, merger time, kilonova-prior cost |
 | **Flares** | relative flux | Sum of Davenport (2014) templates, variable projection, BIC for the number of components | peak time, FWHM, amplitude, equivalent duration (with uncertainties) per component |
+| **Microlensing** | total or difference flux | Point-source point-lens with annual or satellite parallax in BAGLE's convention, variable projection, grid + Nelder-Mead | t0, u0, tE, piE (with uncertainties), source and blend flux per band, anomaly run length (see [docs/models/microlensing.md](docs/models/microlensing.md)) |
 
 ## Quick start
 
