@@ -111,6 +111,11 @@ pub fn pspl_magnification(
 ) -> Vec<f64> {
     match parallax {
         Some(off) => {
+            assert_eq!(
+                off.len(),
+                times.len(),
+                "parallax must have one row per time"
+            );
             let g = Geometry::new(params);
             times
                 .iter()
@@ -530,7 +535,10 @@ fn build_problem(bands: &[PsplBand], opts: &PsplFitOptions) -> Option<Built> {
     let mut nb = 0;
     for (k, b) in bands.iter().enumerate() {
         let n = b.times.len().min(b.flux.len()).min(b.flux_err.len());
-        let px = b.parallax.as_ref().filter(|p| p.len() >= n);
+        if b.parallax.as_ref().is_some_and(|p| p.len() < n) {
+            return None;
+        }
+        let px = b.parallax.as_ref();
         let idx: Vec<usize> = (0..n)
             .filter(|&i| {
                 b.times[i].is_finite()
