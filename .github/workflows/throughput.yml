@@ -1,17 +1,13 @@
 name: Throughput benchmark
 
 on:
-  push:
-    branches: ["main"]
   pull_request:
-  schedule:
-    # Refresh the main-branch baseline before its artifact expires.
-    - cron: "0 6 * * 1"
-  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
   TOLERANCE_PERCENTAGE: 10.0 # 10% tolerance (fitting has more variance than BOOM)
+  RUNS: 3
 
 jobs:
   benchmark:
@@ -21,84 +17,70 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      # Outside the checkout, which is a cargo workspace.
+      - name: Check out the base branch
+        run: git worktree add ../base HEAD^1
+
       - name: Build (release)
-        run: cargo build --release --tests
+        run: |
+          (cd ../base && cargo test --release --test throughput --no-run)
+          cargo test --release --test throughput --no-run
 
       - name: Run throughput benchmark
-        run: cargo test --release --test throughput throughput_benchmark -- --ignored --nocapture
-
-      - name: Upload wall_time.txt as artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: throughput-logs
-          path: wall_time.txt
-          retention-days: 90
-
-      - name: Download baseline benchmark (PR only)
-        if: github.event_name == 'pull_request'
-        uses: dawidd6/action-download-artifact@v11
-        with:
-          workflow: throughput.yml
-          branch: main
-          name: throughput-logs
-          path: ./baseline
-          if_no_artifact_found: warn
-        continue-on-error: true
-
-      - name: Compare with baseline (PR only)
-        id: compare-with-baseline
-        if: github.event_name == 'pull_request'
         run: |
-          current=$(cat wall_time.txt)
-          echo "Current wall time: $current seconds"
-          if [ -f ./baseline/wall_time.txt ]; then
-            baseline=$(cat ./baseline/wall_time.txt)
-            echo "Baseline wall time: $baseline seconds"
-            percentage_diff=$(echo "scale=2; (($current - $baseline) / $baseline) * 100" | bc)
-          else
-            echo "No baseline wall time found. Skipping comparison."
-            baseline="N/A"
-            percentage_diff=0
-          fi
+          for i in $(seq "$RUNS"); do
+            (cd ../base && cargo test --release --test throughput throughput_benchmark -- --ignored --nocapture)
+            cat ../base/wall_time.txt >> base_times.txt && echo >> base_times.txt
+            cargo test --release --test throughput throughput_benchmark -- --ignored --nocapture
+            cat wall_time.txt >> pr_times.txt && echo >> pr_times.txt
+          done
 
+      - name: Compare with base
+        id: compare-with-base
+        run: |
+          median() { sort -n "$1" | sed -n "$(( (RUNS + 1) / 2 ))p"; }
+          current=$(median pr_times.txt)
+          baseline=$(median base_times.txt)
+          percentage_diff=$(echo "scale=2; (($current - $baseline) / $baseline) * 100" | bc)
+          echo "Base wall times: $(tr '\n' ' ' < base_times.txt)"
+          echo "PR wall times: $(tr '\n' ' ' < pr_times.txt)"
           echo "Percentage difference: $percentage_diff%"
 
           echo "percentage_diff=$percentage_diff" >> $GITHUB_OUTPUT
           echo "baseline=$baseline" >> $GITHUB_OUTPUT
           echo "current=$current" >> $GITHUB_OUTPUT
 
-      - name: Write job summary (PR only)
-        if: github.event_name == 'pull_request'
+      - name: Write job summary
         run: |
           {
-            echo "Throughput results (\`${{ github.sha }}\`):"
-            echo "| New wall time | Baseline wall time | Difference |"
-            echo "| -------------- | ------------------ | ---------- |"
-            echo "| ${{ steps.compare-with-baseline.outputs.current }} | ${{ steps.compare-with-baseline.outputs.baseline }} | ${{ steps.compare-with-baseline.outputs.percentage_diff }}% |"
+            echo "Throughput results (\`${{ github.sha }}\`, median of $RUNS runs on the same runner):"
+            echo "| New wall time | Base wall time | Difference |"
+            echo "| -------------- | -------------- | ---------- |"
+            echo "| ${{ steps.compare-with-base.outputs.current }} | ${{ steps.compare-with-base.outputs.baseline }} | ${{ steps.compare-with-base.outputs.percentage_diff }}% |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Fork PRs get a read-only token, so they only get the job summary.
       - name: Post comment on PR (if applicable)
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: peter-evans/create-or-update-comment@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           issue-number: ${{ github.event.pull_request.number }}
           body: |
-            Throughput results (`${{ github.sha }}`):
-            | New wall time | Baseline wall time | Difference |
-            | -------------- | ------------------ | ---------- |
-            | ${{ steps.compare-with-baseline.outputs.current }} | ${{ steps.compare-with-baseline.outputs.baseline }} | ${{ steps.compare-with-baseline.outputs.percentage_diff }}% |
+            Throughput results (`${{ github.sha }}`, median of ${{ env.RUNS }} runs on the same runner):
+            | New wall time | Base wall time | Difference |
+            | -------------- | -------------- | ---------- |
+            | ${{ steps.compare-with-base.outputs.current }} | ${{ steps.compare-with-base.outputs.baseline }} | ${{ steps.compare-with-base.outputs.percentage_diff }}% |
           edit-mode: replace
 
-      - name: Fail if wall time increased too much (PR only)
-        if: github.event_name == 'pull_request'
+      - name: Fail if wall time increased too much
         run: |
-          percentage_diff=${{ steps.compare-with-baseline.outputs.percentage_diff }}
+          percentage_diff=${{ steps.compare-with-base.outputs.percentage_diff }}
           if (( $(echo "$percentage_diff > $TOLERANCE_PERCENTAGE" | bc -l) )); then
             echo "Wall time increased by $percentage_diff%, which is more than the allowed $TOLERANCE_PERCENTAGE%."
             exit 1
