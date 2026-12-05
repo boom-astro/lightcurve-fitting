@@ -46,7 +46,7 @@ jobs:
           median() { sort -n "$1" | sed -n "$(( (RUNS + 1) / 2 ))p"; }
           current=$(median pr_times.txt)
           baseline=$(median base_times.txt)
-          percentage_diff=$(echo "scale=2; (($current - $baseline) / $baseline) * 100" | bc)
+          percentage_diff=$(printf "%.2f" "$(echo "scale=2; ($current - $baseline) * 100 / $baseline" | bc)")
           echo "Base wall times: $(tr '\n' ' ' < base_times.txt)"
           echo "PR wall times: $(tr '\n' ' ' < pr_times.txt)"
           echo "Percentage difference: $percentage_diff%"
