@@ -123,10 +123,13 @@ def check_fits(rng, n):
         # A band held at F_S = 0 is a constant; BAGLE needs b_sff > 0 to say so.
         fs = np.maximum([b["source_flux"] for b in fit["bands"]], 1e-9 * np.abs(fb))
         fit_b_sff, fit_mag_src = fs / (fs + fb), ZP - 2.5 * np.log10(fs)
-        chi2_fit = bagle_chi2(data, fit, fit_b_sff, fit_mag_src, ra, dec)
+        # BAGLE divides by |piE|, so stand in a negligible one when parallax was dropped.
+        p_fit = {**fit, "piE_E": fit["piE_E"] or 1e-9}
+        chi2_fit = bagle_chi2(data, p_fit, fit_b_sff, fit_mag_src, ra, dec)
         chi2_truth = bagle_chi2(data, truth, b_sff, mag_src, ra, dec)
         rows.append({
             "chi2_fit": chi2_fit, "chi2_truth": chi2_truth, "chi2_ours": fit["chi2"],
+            "parallax": fit["parallax"],
             "tE": (fit["tE"] - truth["tE"]) / (fit["tE_err"] or np.nan),
             "piE": np.hypot(fit["piE_E"], fit["piE_N"]) - np.hypot(truth["piE_E"], truth["piE_N"]),
             "same_sign": np.sign(fit["u0_amp"]) == np.sign(truth["u0_amp"]),
@@ -134,14 +137,16 @@ def check_fits(rng, n):
         })
 
     d = {k: np.array([r[k] for r in rows]) for k in rows[0]}
-    dchi2 = d["chi2_fit"] - d["chi2_truth"]
-    print(f"\nfits to {n} BAGLE-simulated parallax events (two data sets each):")
-    print(f"  BAGLE χ² at our fit − at truth: median {np.median(dchi2):+.1f}, "
-          f"≤ +1 for {np.mean(dchi2 <= 1):.0%}, ≤ +9 for {np.mean(dchi2 <= 9):.0%}")
+    dchi2, kept = d["chi2_fit"] - d["chi2_truth"], d["parallax"]
+    print(f"\nfits to {n} BAGLE-simulated parallax events (two data sets each), {kept.sum()} with parallax kept:")
+    for name, sel in (("kept", kept), ("dropped", ~kept)):
+        if sel.any():
+            print(f"  parallax {name}: BAGLE χ² at our fit − at truth: median {np.median(dchi2[sel]):+.1f}, "
+                  f"≤ +1 for {np.mean(dchi2[sel] <= 1):.0%}, max {dchi2[sel].max():+.1f}")
     print(f"  our χ² vs BAGLE χ² at the same parameters: max |Δ| "
           f"{np.abs(d['chi2_ours'] - d['chi2_fit']).max():.2e} (flux vs mag errors)")
-    good = dchi2 <= 9
-    print(f"  where Δχ² ≤ 9: tE pull median {np.nanmedian(d['tE'][good]):+.2f}, "
+    good = kept & (dchi2 <= 9)
+    print(f"  kept, Δχ² ≤ 9: tE pull median {np.nanmedian(d['tE'][good]):+.2f}, "
           f"68% |pull| {np.nanpercentile(np.abs(d['tE'][good]), 68):.2f}; "
           f"|piE| − truth median {np.median(d['piE'][good]):+.3f}, "
           f"68% {np.percentile(np.abs(d['piE'][good]), 68):.3f}; "

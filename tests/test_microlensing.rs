@@ -225,6 +225,69 @@ fn recovers_parallax_from_a_long_event() {
 }
 
 #[test]
+fn drops_parallax_that_does_not_improve_the_fit() {
+    let truth = PsplParams {
+        t0: 60500.0,
+        u0_amp: 0.2,
+        te: 25.0,
+        pie_e: 0.0,
+        pie_n: 0.0,
+    };
+    let t = season_times(60400.0, 200.0, 1.0);
+    for seed in 0..20 {
+        let bands = vec![simulate(&t, &truth, false, 100.0, 50.0, 2.0, 100 + seed)];
+        let r = fit_pspl(&bands, &PsplFitOptions::default()).expect("fit");
+        assert!(!r.parallax, "seed {seed}: piE {:?}", r.params);
+        assert_eq!(r.chi2, r.chi2_no_parallax);
+        assert!(
+            within(r.params.u0_amp, 0.2, 4.0 * r.u0_amp_err.unwrap()),
+            "seed {seed}: u0 {} ± {:?}",
+            r.params.u0_amp,
+            r.u0_amp_err
+        );
+    }
+}
+
+#[test]
+fn parallax_fit_reaches_the_best_chi2_in_every_direction() {
+    let t = season_times(60380.0, 700.0, 1.0);
+    for k in 0..16 {
+        let phi = std::f64::consts::PI * k as f64 / 8.0;
+        let truth = PsplParams {
+            t0: 60510.0,
+            u0_amp: if k % 2 == 0 { 0.45 } else { -0.45 },
+            te: 150.0,
+            pie_e: 0.15 * phi.cos(),
+            pie_n: 0.15 * phi.sin(),
+        };
+        let bands = vec![simulate(&t, &truth, true, 1000.0, 100.0, 5.0, 200 + k)];
+        let r = fit_pspl(&bands, &PsplFitOptions::default()).expect("fit");
+        assert!(r.parallax);
+        // The same χ² from the public model checks the conversion to BAGLE's parameters.
+        assert!(
+            within(chi2_at(&bands, &r.params), r.chi2, 1e-3),
+            "{k}: model {} vs fit {}",
+            chi2_at(&bands, &r.params),
+            r.chi2
+        );
+        assert!(
+            r.chi2 <= chi2_at(&bands, &truth) + 1.0,
+            "{k}: chi2 {} vs truth {}",
+            r.chi2,
+            chi2_at(&bands, &truth)
+        );
+        let seen = pspl_magnification(&t, &r.params, bands[0].parallax.as_deref())
+            .into_iter()
+            .fold(0.0, f64::max);
+        assert!(
+            within(r.peak_magnification / seen, 1.0, 0.01),
+            "{k}: peak {} vs {seen} along the path",
+            r.peak_magnification
+        );
+    }
+}
+
+#[test]
 fn difference_flux_puts_reference_into_blend() {
     let truth = PsplParams {
         t0: 60500.0,

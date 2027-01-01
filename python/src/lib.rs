@@ -620,12 +620,14 @@ fn fit_gp_2d(py: Python<'_>, bands: &PyBandDataMap, n_time_steps: usize) -> PyRe
 ///     fit_parallax: Fit piE when every band has parallax offsets.
 ///     parallax_min_delta_chi2: Improvement over a flat light curve the
 ///         no-parallax fit must reach before piE is fit.
+///     parallax_min_gain: Improvement over the no-parallax fit needed to keep
+///         piE, times the reduced chi2 when that exceeds 1.
 ///
 /// Returns a dict with ``t0``, ``u0_amp``, ``tE``, ``piE_E``, ``piE_N`` and their
 /// ``*_err``, per-band ``source_flux``/``blend_flux``, ``chi2``,
 /// ``chi2_no_parallax``, ``chi2_flat`` and ``max_outlier_run``; or None.
 #[pyfunction]
-#[pyo3(signature = (bands, fit_parallax=true, parallax_min_delta_chi2=25.0, te_min=0.05, te_max=3000.0, u0_max=3.0, pie_max=10.0, min_band_points=3))]
+#[pyo3(signature = (bands, fit_parallax=true, parallax_min_delta_chi2=25.0, te_min=0.05, te_max=3000.0, u0_max=3.0, pie_max=10.0, min_band_points=3, parallax_min_gain=13.8))]
 #[allow(clippy::too_many_arguments)]
 fn fit_pspl(
     py: Python<'_>,
@@ -637,10 +639,12 @@ fn fit_pspl(
     u0_max: f64,
     pie_max: f64,
     min_band_points: usize,
+    parallax_min_gain: f64,
 ) -> PyResult<PyObject> {
     let opts = PsplFitOptions {
         fit_parallax,
         parallax_min_delta_chi2,
+        parallax_min_gain,
         te_min,
         te_max,
         u0_max,
