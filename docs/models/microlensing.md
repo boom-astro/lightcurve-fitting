@@ -48,19 +48,28 @@ three nonlinear parameters ($t_0, u_0, t_E$) without parallax, and five with.
 2. Refine the best grid point for each of four distinct $t_0$ with Nelder-Mead
    on the thinned light curve; polish the best on all points.
 3. If the no-parallax fit beats a flat light curve by
-   `parallax_min_delta_chi2` and every band has parallax offsets, start the
-   five-parameter fit from 16 seeds: $|\pi_E| \in \{0.05, 0.5\}$, four
-   directions, both signs of $u_0$. Each seed is the no-parallax solution moved
-   into the barycentric frame for that $\vec\pi_E$, so $u(t)$ matches near the
-   peak. The best two are polished on all points, and the result is kept only
-   if it lowers χ².
+   `parallax_min_delta_chi2` and every band has parallax offsets, fit five
+   parameters in the frame moving with the observer at the peak
+   ([Gould 2004](https://arxiv.org/abs/astro-ph/0311548)), where $t_0$ and $u_0$
+   barely depend on $\vec\pi_E$. Ten seeds (both signs of $u_0$,
+   $\vec\pi_E$ of zero and in four directions) are refined, the best two polished
+   on all points, and the mirror image of the best (see below) tried as well. The
+   result is converted exactly to BAGLE's barycentric parameters.
+   Parallax is kept only if it lowers χ² by `parallax_min_gain` (13.8, 99.9% for
+   two parameters), times the reduced χ² when that exceeds 1; otherwise the
+   no-parallax fit is returned.
 4. Errors come from the Fisher matrix over all parameters, scaled by the
    reduced χ² when it exceeds 1.
 
 The result also reports `chi2_flat` (a constant flux per band),
-`chi2_no_parallax`, `peak_magnification` $= A(|u_0|)$, and `max_outlier_run`:
+`chi2_no_parallax`, `peak_magnification`, and `max_outlier_run`:
 the longest time-ordered run of same-sign residuals beyond 3σ, which flags
 anomalies such as planets or binary lenses.
+
+With parallax, $t_0$ and $u_0$ are BAGLE's: the closest approach as seen from
+the barycenter, which can be far from the peak the observer sees.
+`peak_magnification` is the peak the observer sees, so it is $A(|u_0|)$ only
+without parallax.
 
 Near the ecliptic, which includes the Galactic bulge, the $u_0 \to -u_0$,
 $\pi_{E,\perp} \to -\pi_{E,\perp}$ twin fits about as well as the true solution.
@@ -76,10 +85,10 @@ matter.
 | `parallax_offsets` vs `parallax_in_direction` (200 random targets) | max 3e-16 AU |
 | Magnification, no parallax / parallax (200 random parameter sets) | max relative difference 8e-16 / 1e-14 |
 | Magnitudes vs `get_photometry` | max 1e-14 mag |
-| BAGLE χ² at our fit − at the truth (100 simulated parallax events) | ≤ +1 for 99%, ≤ +9 for all, median −7.3 |
-| $t_E$ pull | 68% within 0.98σ |
-| $\lvert\pi_E\rvert$ − truth | 68% within 0.05 |
-| Fit time, about 1,700 points in two data sets, with parallax | median 33 ms, max 63 ms |
+| BAGLE χ² at our fit − at the truth (300 simulated parallax events) | parallax kept (200): median −8.4, max −0.6; dropped (100): median −4.1, max +7.4 |
+| $t_E$ pull, parallax kept | 68% within 1.20σ |
+| $\lvert\pi_E\rvert$ − truth, parallax kept | 68% within 0.028 |
+| Fit time, about 1,700 points in two data sets, with parallax | median 29 ms, max 146 ms |
 
 Events are simulated with BAGLE's `PSPL_Phot_Par_Param1` on the cadence and
 noise of `bagle.fake_data.fake_data_multiphot_parallax`: daily photometry

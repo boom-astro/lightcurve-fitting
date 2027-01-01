@@ -18,6 +18,9 @@
 //! leaves three nonlinear parameters (t0, u0, tE) without parallax and five
 //! with, searched by a grid seed and Nelder-Mead. Fluxes may be total or
 //! difference fluxes: a reference-image offset is absorbed into F_B.
+//!
+//! Parallax is fit in the frame moving with the observer at the peak (Gould
+//! 2004), where u0 and t0 barely depend on πE, then converted to BAGLE's.
 
 use argmin::core::{CostFunction, Error as ArgminError, Executor};
 use argmin::solver::neldermead::NelderMead;
@@ -172,6 +175,8 @@ pub struct PsplFitOptions {
     pub fit_parallax: bool,
     /// Δχ² over a flat light curve the no-parallax fit must reach before πE is fit.
     pub parallax_min_delta_chi2: f64,
+    /// Δχ² over the no-parallax fit needed to keep πE, times the reduced χ² when that exceeds 1.
+    pub parallax_min_gain: f64,
     pub te_min: f64,
     pub te_max: f64,
     pub u0_max: f64,
@@ -185,6 +190,8 @@ impl Default for PsplFitOptions {
         PsplFitOptions {
             fit_parallax: true,
             parallax_min_delta_chi2: 25.0,
+            // 99.9% of χ² with the two degrees of freedom πE adds.
+            parallax_min_gain: 13.8,
             te_min: 0.05,
             te_max: 3000.0,
             u0_max: 3.0,
@@ -223,11 +230,11 @@ pub struct PsplFitResult {
     pub pie_e_err: Option<f64>,
     #[serde(rename = "piE_N_err")]
     pub pie_n_err: Option<f64>,
-    /// Whether πE was fit; if not, piE_E = piE_N = 0 and u0_amp ≥ 0.
+    /// Whether πE was kept; if not, piE_E = piE_N = 0 and u0_amp ≥ 0.
     pub parallax: bool,
     /// One entry per input band, None where the band had too few points.
     pub bands: Vec<Option<PsplBandFit>>,
-    /// A(|u0|), the magnification at closest approach in the fit's frame.
+    /// Magnification at closest approach as the observer sees it, so not A(|u0_amp|) with parallax.
     pub peak_magnification: f64,
     pub chi2: f64,
     pub chi2_no_parallax: f64,
@@ -275,19 +282,75 @@ struct Profile {
     fb: Vec<f64>,
 }
 
-// θ = [t0, u0_amp, ln tE] or [t0, u0_amp, ln tE, piE_E, piE_N].
-fn params_of(theta: &[f64]) -> PsplParams {
-    let (pie_e, pie_n) = if theta.len() == 5 {
-        (theta[3], theta[4])
-    } else {
-        (0.0, 0.0)
-    };
-    PsplParams {
-        t0: theta[0],
-        u0_amp: theta[1],
-        te: theta[2].exp(),
-        pie_e,
-        pie_n,
+/// The observer's frame at the peak: P(t) = p0 + p1·(t − t_ref) + δP(t).
+struct Frame {
+    t_ref: f64,
+    p0: [f64; 2],
+    p1: [f64; 2],
+}
+
+/// Half the baseline (days) for the observer's velocity at the peak.
+const VELOCITY_HALF_BASELINE: f64 = 5.0;
+
+impl Frame {
+    /// Any straight line converts exactly; one close to P(t) near `t` keeps δP small there.
+    fn near(problem: &Problem, t: f64) -> Frame {
+        let i = problem.nearest(t);
+        let t_ref = problem.t[i];
+        let (a, b) = (
+            problem.nearest(t_ref - VELOCITY_HALF_BASELINE),
+            problem.nearest(t_ref + VELOCITY_HALF_BASELINE),
+        );
+        let dt = problem.t[b] - problem.t[a];
+        let p1 = if dt > 1.0 {
+            [0, 1].map(|k| (problem.off[b][k] - problem.off[a][k]) / dt)
+        } else {
+            [0.0, 0.0]
+        };
+        Frame {
+            t_ref,
+            p0: problem.off[i],
+            p1,
+        }
+    }
+
+    /// [t0, signed u0, tE, piE_E, piE_N] in the barycentric frame, u0 along (πN, −πE).
+    fn barycentric(&self, theta: &[f64]) -> [f64; 5] {
+        let pie = theta[3].hypot(theta[4]);
+        let d = if pie > 0.0 {
+            [theta[3] / pie, theta[4] / pie]
+        } else {
+            [1.0, 0.0]
+        };
+        let te = theta[2].exp();
+        let tau = (self.t_ref - theta[0]) / te;
+        // Lens-source position at t_ref and velocity, without the P(t) term.
+        let x = [
+            theta[1] * d[1] + tau * d[0] + pie * self.p0[0],
+            -theta[1] * d[0] + tau * d[1] + pie * self.p0[1],
+        ];
+        let v = [0, 1].map(|k| d[k] / te + pie * self.p1[k]);
+        let speed = v[0].hypot(v[1]);
+        let d = [v[0] / speed, v[1] / speed];
+        [
+            self.t_ref - (x[0] * d[0] + x[1] * d[1]) / speed,
+            x[0] * d[1] - x[1] * d[0],
+            1.0 / speed,
+            pie * d[0],
+            pie * d[1],
+        ]
+    }
+
+    fn to_bagle(&self, theta: &[f64]) -> PsplParams {
+        let [t0, u0, te, pie_e, pie_n] = self.barycentric(theta);
+        let hat = u0_hat([pie_e, pie_n], 1.0);
+        PsplParams {
+            t0,
+            u0_amp: u0 * (hat[0] * pie_n - hat[1] * pie_e).signum(),
+            te,
+            pie_e,
+            pie_n,
+        }
     }
 }
 
@@ -308,24 +371,29 @@ impl Problem {
         }
     }
 
+    /// The same light curve with P(t) replaced by δP(t).
+    fn in_frame(&self, frame: &Frame) -> Problem {
+        let mut p = self.subset(&(0..self.n()).collect::<Vec<_>>());
+        for (o, &t) in p.off.iter_mut().zip(&self.t) {
+            let dt = t - frame.t_ref;
+            *o = [0, 1].map(|k| o[k] - frame.p0[k] - frame.p1[k] * dt);
+        }
+        p
+    }
+
+    /// θ = [t0, u0, ln tE], plus [piE_E, piE_N] in the frame `off` is given in.
     fn amplifications(&self, theta: &[f64], out: &mut Vec<f64>) {
         out.clear();
-        let p = params_of(theta);
-        if theta.len() == 5 {
-            let g = Geometry::new(&p);
-            out.extend(
-                self.t
-                    .iter()
-                    .zip(&self.off)
-                    .map(|(&t, &o)| pspl_amplification(g.u(t, o))),
-            );
-        } else {
-            out.extend(
-                self.t
-                    .iter()
-                    .map(|&t| pspl_amplification(p.u0_amp.hypot((t - p.t0) / p.te))),
-            );
-        }
+        let (t0, u0, te) = (theta[0], theta[1], theta[2].exp());
+        let (e, n) = match theta {
+            [_, _, _, e, n] => (*e, *n),
+            _ => (0.0, 0.0),
+        };
+        out.extend(self.t.iter().zip(&self.off).map(|(&t, o)| {
+            let along = (t - t0) / te - (e * o[0] + n * o[1]);
+            let across = u0 - (n * o[0] - e * o[1]);
+            pspl_amplification(along.hypot(across))
+        }));
     }
 
     /// Best non-negative source flux and free blend flux per band for these magnifications.
@@ -421,11 +489,10 @@ impl Problem {
         by_sig
     }
 
-    fn offset_near(&self, t: f64) -> [f64; 2] {
-        let i = (0..self.n())
+    fn nearest(&self, t: f64) -> usize {
+        (0..self.n())
             .min_by(|&a, &b| (self.t[a] - t).abs().total_cmp(&(self.t[b] - t).abs()))
-            .unwrap_or(0);
-        self.off[i]
+            .unwrap_or(0)
     }
 }
 
@@ -682,23 +749,24 @@ fn fit_no_parallax(problem: &Problem, coarse: &Problem) -> (Vec<f64>, f64) {
     (theta, chi2)
 }
 
-/// Starts from the no-parallax optimum moved into the barycentric frame for
-/// each trial πE, so u(t) matches near the peak.
-fn fit_parallax(problem: &Problem, coarse: &Problem, geo: &[f64]) -> (Vec<f64>, f64) {
-    let (t0g, u0g, te) = (geo[0], geo[1].abs(), geo[2].exp());
-    let p0 = problem.offset_near(t0g);
+/// θ in the observer's frame, started from the no-parallax optimum with both
+/// signs of u0 and πE around zero, then from the mirror image of the best fit.
+fn fit_parallax(
+    problem: &Problem,
+    coarse: &Problem,
+    geo: &[f64],
+    frame: &Frame,
+) -> (Vec<f64>, f64) {
     let mut starts = Vec::new();
-    for &mag in &[0.05, 0.5] {
-        for k in 0..4 {
-            let phi = std::f64::consts::FRAC_PI_4 * (2 * k + 1) as f64;
-            let dir = [phi.cos(), phi.sin()];
-            let c = [mag * p0[0], mag * p0[1]];
-            let n_hat = u0_hat(dir, 1.0);
-            let t0 = t0g - te * (c[0] * dir[0] + c[1] * dir[1]);
-            for sign in [1.0, -1.0] {
-                let u0 = sign * u0g + c[0] * n_hat[0] + c[1] * n_hat[1];
-                starts.push(vec![t0, u0, geo[2], mag * dir[0], mag * dir[1]]);
-            }
+    for u0 in [geo[1], -geo[1]] {
+        for (e, n) in [
+            (0.0, 0.0),
+            (0.3, 0.3),
+            (0.3, -0.3),
+            (-0.3, 0.3),
+            (-0.3, -0.3),
+        ] {
+            starts.push(vec![geo[0], u0, geo[2], e, n]);
         }
     }
     let steps = |s: &[f64]| {
@@ -710,26 +778,45 @@ fn fit_parallax(problem: &Problem, coarse: &Problem, geo: &[f64]) -> (Vec<f64>, 
             0.05 + 0.2 * s[4].abs(),
         ]
     };
-    let (theta, chi2) = multistart(problem, coarse, starts, steps, 2);
-    if theta.is_empty() {
-        (geo.to_vec(), f64::INFINITY)
+    let best = multistart(problem, coarse, starts, steps, 2);
+    let [me, mn] = frame.p1;
+    let m2 = me * me + mn * mn;
+    let [t0, u0, ln_te, e, n] = best.0[..] else {
+        return best;
+    };
+    if m2 == 0.0 {
+        return best;
+    }
+    // Near the ecliptic, −u0 with πE mirrored about the observer's motion fits about as well.
+    let c = 2.0 * (e * me + n * mn) / m2;
+    let twin = vec![t0, -u0, ln_te, c * me - e, c * mn - n];
+    let h = steps(&twin);
+    let twin = refine(problem, twin, &h);
+    if twin.1 < best.1 {
+        twin
     } else {
-        (theta, chi2)
+        best
     }
 }
 
 /// Standard errors of the nonlinear parameters, and of (F_S, F_B) per band.
 type Errors = (Vec<f64>, Vec<[Option<f64>; 2]>);
 
-/// Fisher-matrix errors on (t0, u0_amp, tE[, piE_E, piE_N]) and each band's (F_S, F_B),
-/// scaled up by the reduced χ² when it exceeds 1. A source flux held at its
-/// F_S = 0 bound is fixed rather than fit, so it has no error.
-fn parameter_errors(problem: &Problem, theta: &[f64], prof: &Profile) -> Option<Errors> {
+/// Fisher-matrix errors on the outputs `to_params` makes of θ and on each band's
+/// (F_S, F_B), scaled up by the reduced χ² when it exceeds 1. A source flux held
+/// at its F_S = 0 bound is fixed rather than fit, so it has no error.
+fn parameter_errors(
+    problem: &Problem,
+    theta: &[f64],
+    prof: &Profile,
+    to_params: impl Fn(&[f64]) -> Vec<f64>,
+) -> Option<Errors> {
     let n = problem.n();
     let k = theta.len();
     let te = theta[2].exp();
-    // Steps in natural units; tE is perturbed through ln tE.
     let h = [1e-5 * te, 1e-5 * theta[1].abs().max(1e-2), 1e-5, 1e-5, 1e-5];
+    // ∂(output)/∂θ_j, by column.
+    let mut jacobian: Vec<Vec<f64>> = Vec::with_capacity(k);
     let mut cols: Vec<Vec<f64>> = Vec::new();
     let (mut plus, mut minus) = (Vec::new(), Vec::new());
     for j in 0..k {
@@ -738,11 +825,16 @@ fn parameter_errors(problem: &Problem, theta: &[f64], prof: &Profile) -> Option<
         tm[j] -= h[j];
         problem.amplifications(&tp, &mut plus);
         problem.amplifications(&tm, &mut minus);
-        // d/d tE = (1/tE) d/d ln tE.
-        let scale = if j == 2 { 1.0 / te } else { 1.0 };
         cols.push(
             (0..n)
-                .map(|i| prof.fs[problem.band[i]] * (plus[i] - minus[i]) / (2.0 * h[j]) * scale)
+                .map(|i| prof.fs[problem.band[i]] * (plus[i] - minus[i]) / (2.0 * h[j]))
+                .collect(),
+        );
+        jacobian.push(
+            to_params(&tp)
+                .iter()
+                .zip(to_params(&tm))
+                .map(|(a, b)| (a - b) / (2.0 * h[j]))
                 .collect(),
         );
     }
@@ -776,7 +868,15 @@ fn parameter_errors(problem: &Problem, theta: &[f64], prof: &Profile) -> Option<
     let cov = spd_inverse(&fisher, p)?;
     let scale = (prof.chi2 / (n - p) as f64).max(1.0);
     let sd = |i: usize| (cov[i * p + i] * scale).max(0.0).sqrt();
-    let nonlinear = (0..k).map(sd).collect();
+    let nonlinear = (0..jacobian[0].len())
+        .map(|o| {
+            let var: f64 = (0..k)
+                .flat_map(|a| (0..k).map(move |b| (a, b)))
+                .map(|(a, b)| jacobian[a][o] * cov[a * p + b] * jacobian[b][o])
+                .sum();
+            (var * scale).max(0.0).sqrt()
+        })
+        .collect();
     let linear = linear_cols
         .iter()
         .map(|c| [c[0].map(sd), c[1].map(sd)])
@@ -820,21 +920,29 @@ pub fn fit_pspl(bands: &[PsplBand], opts: &PsplFitOptions) -> Option<PsplFitResu
 
     let try_parallax =
         opts.fit_parallax && all_parallax && chi2_flat - chi2_geo >= opts.parallax_min_delta_chi2;
-    let theta = if try_parallax {
-        let (par, chi2_par) = fit_parallax(&problem, &coarse, &geo);
-        if chi2_par < chi2_geo {
-            par
-        } else {
-            geo.clone()
-        }
-    } else {
-        geo.clone()
+    let kept_parallax = try_parallax
+        .then(|| {
+            let frame = Frame::near(&problem, geo[0]);
+            let moving = problem.in_frame(&frame);
+            let (theta, chi2) = fit_parallax(&moving, &coarse.in_frame(&frame), &geo, &frame);
+            let dof = problem.n().saturating_sub(5 + 2 * problem.nb).max(1) as f64;
+            let needed = opts.parallax_min_gain * (chi2 / dof).max(1.0);
+            (chi2_geo - chi2 >= needed).then_some((theta, frame, moving))
+        })
+        .flatten();
+    let parallax = kept_parallax.is_some();
+    let (theta, frame, problem) = match kept_parallax {
+        Some((theta, frame, moving)) => (theta, Some(frame), moving),
+        None => (geo, None, problem),
     };
 
     let mut buf = Vec::new();
     let prof = problem.profile(&theta, &mut buf);
     let outlier_run = max_outlier_run(&problem, &buf, &prof);
-    let errors = parameter_errors(&problem, &theta, &prof);
+    let errors = parameter_errors(&problem, &theta, &prof, |th| match &frame {
+        Some(f) => f.barycentric(th).to_vec(),
+        None => vec![th[0], th[1], th[2].exp()],
+    });
     let err = |j: usize| errors.as_ref().map(|(e, _)| e[j]).filter(|x| x.is_finite());
 
     // F_B absorbs the band mean that build_problem subtracted.
@@ -857,8 +965,16 @@ pub fn fit_pspl(bands: &[PsplBand], opts: &PsplFitOptions) -> Option<PsplFitResu
         })
         .collect();
 
-    let params = params_of(&theta);
-    let parallax = theta.len() == 5;
+    let params = match &frame {
+        Some(f) => f.to_bagle(&theta),
+        None => PsplParams {
+            t0: theta[0],
+            u0_amp: theta[1],
+            te: theta[2].exp(),
+            pie_e: 0.0,
+            pie_n: 0.0,
+        },
+    };
     Some(PsplFitResult {
         params,
         t0_err: err(0),
@@ -868,7 +984,7 @@ pub fn fit_pspl(bands: &[PsplBand], opts: &PsplFitOptions) -> Option<PsplFitResu
         pie_n_err: if parallax { err(4) } else { None },
         parallax,
         bands: band_fits,
-        peak_magnification: pspl_amplification(params.u0_amp.abs()),
+        peak_magnification: pspl_amplification(theta[1].abs()),
         chi2: prof.chi2,
         chi2_no_parallax: chi2_geo,
         chi2_flat,
