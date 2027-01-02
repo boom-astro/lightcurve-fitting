@@ -82,6 +82,11 @@ static __device__ inline double fl_template_integral(double a, double b) {
     return total;
 }
 
+// Area of the decay after x ≥ 0.
+static __device__ inline double fl_template_tail(double x) {
+    return -FL_DAMP[0] / FL_DRATE[0] * exp(FL_DRATE[0] * x) - FL_DAMP[1] / FL_DRATE[1] * exp(FL_DRATE[1] * x);
+}
+
 static __device__ inline double fl_template_binned(double x, double hw) {
     if (hw > 1e-9) {
         if (x + hw <= -1.0) return 0.0;
@@ -144,7 +149,7 @@ static __device__ inline void fl_columns(const FlareCtx& c, double ti, int k,
 
 // Profiled χ² for θ = [t_peak_1, ln t_half_1, …]: non-negative amplitudes and a
 // free baseline by weighted least squares. Components with less than
-// min_cov of their area on observed points are held at zero.
+// min_cov of their area up to the last exposure on observed points are held at zero.
 static __device__ double fl_profile(const FlareCtx& c, const double* theta, int k, double* coef) {
     const int p = k + c.nb;
     double tp[FL_MAX_K], inv_th[FL_MAX_K], hw[FL_MAX_K], th[FL_MAX_K];
@@ -183,8 +188,9 @@ static __device__ double fl_profile(const FlareCtx& c, const double* theta, int 
     }
     for (int j = 0; j < k; j++) cov[j] = fl_warp_sum(cov[j]);
 
+    const double t_end = c.tp_hi + 0.5 * c.cadence;
     bool active[FL_MAX_P];
-    for (int j = 0; j < p; j++) active[j] = (j >= k) || (cov[j] >= c.min_cov * th[j] * c.area);
+    for (int j = 0; j < p; j++) active[j] = (j >= k) || (cov[j] >= c.min_cov * th[j] * (c.area - fl_template_tail((t_end - tp[j]) * inv_th[j])));
     for (int j = 0; j < p; j++) coef[j] = 0.0;
 
     // Active set: drop the most negative (or degenerate) flare and re-solve.

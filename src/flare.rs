@@ -225,10 +225,11 @@ struct FlareProblem {
     support: Vec<f64>,
 }
 
-/// Minimum fraction of a component's area that must fall on observed points.
-/// Below it the amplitude is mostly extrapolation (e.g. a spike placed in a
-/// gap), so the component is held at zero; at 0.5 at most half of any ED is
-/// unobserved.
+/// Minimum fraction of a component's area up to the last exposure that must
+/// fall on observed points. Below it the amplitude is mostly extrapolation
+/// (e.g. a spike placed in a gap), so the component is held at zero. The area
+/// still to come does not count, so a flare in progress can be fitted; its ED
+/// then extrapolates the decay.
 const MIN_COVERAGE: f64 = 0.5;
 
 struct LinearSolution {
@@ -333,12 +334,14 @@ impl FlareProblem {
         for j in 0..k {
             self.flare_column(theta[2 * j], theta[2 * j + 1].exp(), &mut buf[j * n..(j + 1) * n]);
         }
-        let area = davenport_area();
+        let t_end = self.tp_hi + 0.5 * self.cadence;
         let usable: Vec<bool> = (0..k)
             .map(|j| {
                 let col = &buf[j * n..(j + 1) * n];
                 let covered: f64 = col.iter().zip(&self.support).map(|(c, s)| c * s).sum();
-                covered >= MIN_COVERAGE * theta[2 * j + 1].exp() * area
+                let (tp, th) = (theta[2 * j], theta[2 * j + 1].exp());
+                let elapsed = davenport_template_integral(-1.0, (t_end - tp) / th);
+                covered >= MIN_COVERAGE * th * elapsed
             })
             .collect();
         self.solve_linear(buf, k, &usable)
@@ -871,5 +874,21 @@ mod tests {
         assert_eq!(p.profile(&in_gap, &mut buf).coef[0], 0.0);
         let on_data = [105.0 * minute, (0.1 * minute).ln()];
         assert!(p.profile(&on_data, &mut buf).coef[0] > 0.0);
+    }
+
+    #[test]
+    fn flare_in_progress_is_usable_on_data_but_not_in_a_gap() {
+        // The last point is 3 min after the peak of a 20-min flare.
+        let minute: f64 = 1.0 / 1440.0;
+        let theta = [197.0 * minute, (20.0 * minute).ln()];
+        let coef = |gap: std::ops::Range<usize>| {
+            let times: Vec<f64> = (0..=200).filter(|i| !gap.contains(i)).map(|i| i as f64 * minute).collect();
+            let flux: Vec<f64> = times.iter().map(|&t| flare_flux(t, theta[0], 20.0 * minute, 1.0, minute)).collect();
+            let opts = FlareFitOptions { exposure_time: Some(minute), ..Default::default() };
+            let p = build_problem(&times, &flux, &vec![1e-3; times.len()], &opts).unwrap();
+            p.profile(&theta, &mut Vec::new()).coef[0]
+        };
+        assert!((coef(0..0) - 1.0).abs() < 1e-6);
+        assert_eq!(coef(180..200), 0.0);
     }
 }

@@ -122,6 +122,21 @@ fn recovers_single_flare_at_short_cadence() {
 }
 
 #[test]
+fn recovers_flare_in_progress() {
+    // The window ends 0.2 to 1 FWHM after the peak.
+    for (s, after) in [0.2, 0.4, 0.6, 1.0].into_iter().enumerate() {
+        let fl = Flare { t_peak: 0.2, t_half: 20.0 * MINUTE, amp: 0.05 };
+        let span = fl.t_peak + after * fl.t_half;
+        let (t, f, e) = simulate(&[fl], span, MINUTE, MINUTE, 1e-3, (0.0, 0.0), 40 + s as u64);
+        let opts = FlareFitOptions { exposure_time: Some(MINUTE), ..Default::default() };
+        let r = fit_flares(&t, &f, &e, &opts).unwrap();
+        assert_eq!(r.flares.len(), 1, "{after} FWHM after the peak: {:?}", r.flares);
+        assert!((r.flares[0].t_half / (20.0 * MINUTE) - 1.0).abs() < 0.15, "{:?}", r.flares);
+        assert!((r.flares[0].t_peak - 0.2).abs() < 2.0 * MINUTE, "{:?}", r.flares);
+    }
+}
+
+#[test]
 fn long_exposure_recovers_unresolved_flare() {
     // 30-min exposures on a flare with a 10-min FWHM: only a couple of bins
     // are elevated, and a point-sampled template cannot match their shape.
@@ -282,6 +297,12 @@ mod gpu {
                 amp: 0.004 + 0.05 * xorshift(&mut rng),
             };
             windows.push(window(&[fl], span, MINUTE, MINUTE, (0.0, 0.0), 1000 + s));
+        }
+        // Flares still in progress when the window ends.
+        for s in 0..8u64 {
+            let fl = Flare { t_peak: 0.2, t_half: (5.0 + 3.0 * s as f64) * MINUTE, amp: 0.05 };
+            let span = fl.t_peak + 0.1 * (s + 1) as f64 * fl.t_half;
+            windows.push(window(&[fl], span, MINUTE, MINUTE, (0.0, 0.0), 2000 + s));
         }
         let opts = FlareFitOptions { exposure_time: Some(MINUTE), ..Default::default() };
         assert_matches_cpu(&windows, &opts);
