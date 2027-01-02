@@ -67,6 +67,11 @@ inline float fl_template_integral(float a, float b) {
     return total;
 }
 
+// Area of the decay after x ≥ 0.
+inline float fl_template_tail(float x) {
+    return -FL_DAMP[0] / FL_DRATE[0] * exp(FL_DRATE[0] * x) - FL_DAMP[1] / FL_DRATE[1] * exp(FL_DRATE[1] * x);
+}
+
 inline float fl_template_binned(float x, float hw) {
     if (hw > 1e-7f) {
         if (x + hw <= -1.0f) return 0.0f;
@@ -129,7 +134,7 @@ inline void fl_columns(thread const FlareCtx& c, float ti, int k,
 
 // Profiled χ² for θ = [t_peak_1, ln t_half_1, …]: non-negative amplitudes and a
 // free baseline by weighted least squares. Components with less than
-// min_cov of their area on observed points are held at zero.
+// min_cov of their area up to the last exposure on observed points are held at zero.
 static float fl_profile(thread const FlareCtx& c, thread const float* theta, int k, thread float* coef) {
     const int p = k + c.nb;
     float tp[FL_MAX_K], inv_th[FL_MAX_K], hw[FL_MAX_K], th[FL_MAX_K];
@@ -168,8 +173,9 @@ static float fl_profile(thread const FlareCtx& c, thread const float* theta, int
     }
     for (int j = 0; j < k; j++) cov[j] = simd_sum(cov[j]);
 
+    const float t_end = c.tp_hi + 0.5f * c.cadence;
     bool active[FL_MAX_P];
-    for (int j = 0; j < p; j++) active[j] = (j >= k) || (cov[j] >= c.min_cov * th[j] * c.area);
+    for (int j = 0; j < p; j++) active[j] = (j >= k) || (cov[j] >= c.min_cov * th[j] * (c.area - fl_template_tail((t_end - tp[j]) * inv_th[j])));
     for (int j = 0; j < p; j++) coef[j] = 0.0f;
 
     // Active set: drop the most negative (or degenerate) flare and re-solve.
